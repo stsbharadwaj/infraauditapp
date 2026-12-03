@@ -65,7 +65,6 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--acc);outline-off
 .result{background:#ecfdf5;border:1px solid #86efac}
 .result p{margin:4px 0 10px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(100px + env(safe-area-inset-bottom));background:#111827;color:#fff;padding:10px 14px;border-radius:10px;font-size:14px;z-index:60;display:none;max-width:90vw;text-align:center}
-.save{font-size:11px;color:#d1d5db}
 input[type=file]{display:none}
 </style>
 </head>
@@ -95,7 +94,7 @@ input[type=file]{display:none}
       <button type="button" class="btn acc" id="shareBtn" style="display:none">Share (WhatsApp, Mail…)</button>
       <button type="button" class="btn" id="dlBtn">Save / Download</button>
     </div>
-    <p class="hint">In the share sheet pick WhatsApp. If you do not see it, save the file and attach it from WhatsApp.</p>
+    <p class="hint">In the share sheet pick WhatsApp. If you do not see it, save the file and attach it from WhatsApp. The file is a normal .pptx - open it with PowerPoint.</p>
   </section>
 </main>
 
@@ -337,12 +336,12 @@ function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2
 function esc(t){return String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 
 var S={meta:{dealer:'',location:'',auditor:'',date:todayISO()},items:[]};
-var ctx=null;          // pending capture {mode,itemId,photo}
-var target=null;       // where the next file goes {mode,itemId}
+var ctx=null;
+var target=null;
 var lastFile=null,lastUrl=null;
 var memOnly=false;
 
-// ---------- storage (IndexedDB, survives the browser reloading while the camera is open)
+// ---------- storage
 function idb(){return new Promise(function(res,rej){
   try{var r=indexedDB.open('infra-audit-v1',1);
     r.onupgradeneeded=function(){r.result.createObjectStore('kv');};
@@ -496,6 +495,21 @@ $('#newAudit').addEventListener('click',function(){
 // ---------- build + share
 function hideResult(){$('#result').style.display='none';}
 function slug(t){return (t||'').replace(/[^a-z0-9]+/gi,'_').replace(/^_+|_+$/g,'').slice(0,40);}
+// PptxGenJS writes <p:notesMasterIdLst> after <p:sldIdLst>; the schema wants it before. Reorder it.
+function fixOrder(buf){
+  if(typeof JSZip==='undefined'){return buf;}
+  return JSZip.loadAsync(buf).then(function(zip){
+    var f=zip.file('ppt/presentation.xml');if(!f){return buf;}
+    return f.async('string').then(function(x){
+      var m=x.match(/<p:notesMasterIdLst>[\s\S]*?<\/p:notesMasterIdLst>/);
+      if(!m){return buf;}
+      x=x.replace(m[0],'');
+      x=x.replace('</p:sldMasterIdLst>','</p:sldMasterIdLst>'+m[0]);
+      zip.file('ppt/presentation.xml',x);
+      return zip.generateAsync({type:'arraybuffer',compression:'DEFLATE'});
+    });
+  }).catch(function(){return buf;});
+}
 function build(){
   if(!S.items.length){toast('Add at least one observation first');return;}
   var warn=[];
@@ -509,7 +523,10 @@ function build(){
   setTimeout(function(){
     try{
       var pres=buildDeck(PptxGenJS,S);
-      pres.write({outputType:'blob'}).then(function(blob){
+      // Get raw bytes and wrap them with the PowerPoint MIME type ourselves.
+      // (The library's own blob is labelled application/zip, which makes phones save a .zip.)
+      pres.write({outputType:'arraybuffer',compression:true}).then(fixOrder).then(function(buf){
+        var blob=new Blob([buf],{type:MIME});
         var name='Infra_Audit_'+(slug(S.meta.dealer)||'Dealership')+'_'+(S.meta.date||todayISO())+'.pptx';
         lastFile=new File([blob],name,{type:MIME});
         if(lastUrl){URL.revokeObjectURL(lastUrl);}lastUrl=URL.createObjectURL(blob);
